@@ -34,7 +34,8 @@ The sample implementation demonstrates a custom guild progress service with CRUD
 | `src/app/services/my_service.py` | **Service implementation** — your custom logic goes here |
 | `proto/permission.proto` | gRPC service definition (user-defined, add your endpoints here) |
 | `proto/service.proto` | gRPC service definition (user-defined, add your endpoints here) |
-| `src/accelbyte_grpc_plugin/interceptors/` | Auth interceptor, tracing, logging utilities |
+| `src/accelbyte_grpc_plugin/interceptors/` | Auth, logging and metrics interceptors |
+| `src/observability/` | Tracing and structured logging helpers (conventions in `docs/OBSERVABILITY.md`) |
 | `docker-compose.yaml` | Local development setup |
 | `.env.template` | Environment variable template |
 
@@ -57,7 +58,9 @@ Copy `.env.template` to `.env` and fill in your credentials.
 | `ENABLE_HEALTH_CHECK` | Enable gRPC health check endpoint |
 | `ENABLE_PROMETHEUS` | Enable Prometheus metrics endpoint |
 | `ENABLE_REFLECTION` | Enable gRPC reflection |
-| `ENABLE_ZIPKIN` | Enable Zipkin tracing |
+| `OTEL_SERVICE_NAME` | Service name reported on traces, metrics and logs |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP collector endpoint; tracing is off until set (see `docs/OBSERVABILITY.md`) |
+| `LOG_LEVEL` | `debug`, `info`, `warn` or `error` (default `info`) |
 
 ## Dependencies
 

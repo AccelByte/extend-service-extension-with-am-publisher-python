@@ -19,22 +19,19 @@ from environs import Env
 import grpc.aio
 from grpc.aio import Server, ServerInterceptor
 
-# opentelemetry-instrumentation-grpc
-from opentelemetry.instrumentation.grpc import aio_server_interceptor
-
 # opentelemetry-sdk
 import opentelemetry.metrics
-import opentelemetry.trace
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import MetricReader
 from opentelemetry.sdk.resources import Resource, SERVICE_NAME as RESOURCE_SERVICE_NAME
-from opentelemetry.sdk.trace import TracerProvider
+
+# The tracer provider, propagators and log format are owned by the observability package.
+from observability import grpc_server_interceptor
 
 
 class App:
     DEFAULT_NAME: str = "extend-app-service-extension"
     DEFAULT_PORT: int = 6565
-    DEFAULT_LOG_LEVEL: Union[int, str] = logging.DEBUG
 
     def __init__(
         self,
@@ -50,18 +47,24 @@ class App:
             env.read_env()
 
         if not name:
-            val = env.str("SERVICE_NAME", env.str("OTEL_SERVICE_NAME", None))
-            name = f"extend-app-se-{val.strip().lower()}" if val else self.DEFAULT_NAME
+            # service.name is OTEL_SERVICE_NAME verbatim, so every language reports the same name
+            # for the same app. The Extend platform sets it to the app name.
+            val = env.str("OTEL_SERVICE_NAME", None)
+            name = val.strip() if val and val.strip() else self.DEFAULT_NAME
 
         if port is None:
             port = env.int("SERVICE_PORT", self.DEFAULT_PORT)
 
-        if log_level is None:
-            log_level = env.log_level("SERVICE_LOG_LEVEL", self.DEFAULT_LOG_LEVEL)
-
         if logger is None:
+            # No handler of its own: records propagate to the root logger, which
+            # observability.init_logging sets up to write JSON to stdout.
             logger = logging.getLogger(name)
-            logger.addHandler(logging.StreamHandler())
+
+        # The level normally comes from LOG_LEVEL, on the root logger. An explicit log_level, or
+        # SERVICE_LOG_LEVEL, only overrides it for this logger.
+        if log_level is None:
+            log_level = env.str("SERVICE_LOG_LEVEL", "").strip().upper() or None
+        if log_level is not None:
             logger.setLevel(log_level)
 
         if not options:
@@ -75,7 +78,9 @@ class App:
             sorted(options, key=lambda o: o.get_order())
         )
 
-        self.grpc_interceptors: List[ServerInterceptor] = [aio_server_interceptor()]
+        # First in the chain, so the SERVER span covers the other interceptors (authorization
+        # included) and their outbound calls.
+        self.grpc_interceptors: List[ServerInterceptor] = [grpc_server_interceptor()]
         self.grpc_server: Optional[Server] = None
         self.grpc_service_names: List[str] = []
         self.otel_metric_readers: List[MetricReader] = []
@@ -96,9 +101,9 @@ class App:
             **kwargs,
         )
 
-        tracer_provider = TracerProvider(resource=self.otel_resource)
-        opentelemetry.trace.set_tracer_provider(tracer_provider=tracer_provider)
-        self.logger.info("opentelemetry tracer provider set")
+        # The tracer provider is not created here: observability.init_tracing sets it up before
+        # the app is built, since OpenTelemetry allows the global provider to be set only once.
+        # Options ordered at SET_OTEL_TRACER_PROVIDER still run at this point in the sequence.
 
         self.apply_option_range(
             (

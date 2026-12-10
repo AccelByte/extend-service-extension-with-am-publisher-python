@@ -5,7 +5,9 @@ import grpc
 import grpc.aio
 import pytest
 from grpc import StatusCode
+from opentelemetry.sdk.trace import TracerProvider
 
+from observability import attributes as attr
 from app.services.my_service import AsyncService
 from service_pb2 import JoinRequest, CheckRequest
 from service_pb2_grpc import add_ServiceServicer_to_server, ServiceStub
@@ -105,6 +107,45 @@ async def test_join_publisher_error_raises_grpc_error():
             assert exc_info.value.code() == grpc.StatusCode.INTERNAL
     finally:
         await server.stop(0)
+
+
+async def test_join_metadata_carries_trace_context(service, publisher_client, grpc_context):
+    tracer = TracerProvider().get_tracer("test")
+    with tracer.start_as_current_span("test-server-span") as span:
+        await service.Join(JoinRequest(player_id="player1"), grpc_context)
+
+    msg = publisher_client.PublishMessage.call_args[0][0]
+    trace_id = format(span.get_span_context().trace_id, "032x")
+    assert trace_id in msg.metadata["traceparent"]
+    assert msg.metadata["PlayerId"] == "player1"
+
+
+async def test_join_publisher_error_is_logged_once_with_constant_detail(
+    service, publisher_client, grpc_context
+):
+    publisher_client.PublishMessage.side_effect = Exception("connection refused")
+
+    await service.Join(JoinRequest(player_id="player1"), grpc_context)
+
+    service.logger.error.assert_called_once()
+    args, kwargs = service.logger.error.call_args
+    assert args[0] == "failed to publish message"
+    assert kwargs["extra"][attr.MESSAGING_DESTINATION_NAME] == "PlayerJoined"
+    assert grpc_context.abort.call_args[0] == (StatusCode.INTERNAL, "failed to publish message")
+
+
+async def test_join_disabled_logs_topic_and_player_not_message(
+    service_disabled, publisher_client, grpc_context
+):
+    await service_disabled.Join(JoinRequest(player_id="player1"), grpc_context)
+
+    service_disabled.logger.info.assert_called_once()
+    args, kwargs = service_disabled.logger.info.call_args
+    assert args == ("publishing disabled, message not published",)
+    assert kwargs["extra"] == {
+        attr.MESSAGING_DESTINATION_NAME: "PlayerJoined",
+        attr.AGS_USER_ID: "player1",
+    }
 
 
 # --- Check tests ---

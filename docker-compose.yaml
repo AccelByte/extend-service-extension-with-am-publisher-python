@@ -1,6 +1,10 @@
 services:
   app:
-    build: .
+    build:
+      context: .
+      args:
+        # Reported as service.version. Baked into the image, e.g. APP_VERSION=$(git describe).
+        APP_VERSION: ${APP_VERSION:-dev}
     ports:
       - "6565:6565"
       - "8000:8000"
@@ -15,7 +19,13 @@ services:
       - ASYNC_MESSAGING_PUBLISHER_ENABLED
       - ASYNC_MESSAGING_PUBLISHER_GRPC_PORT
       - LOKI_URL=http://host.docker.internal:3100/loki/api/v1/push
-      - OTEL_EXPORTER_ZIPKIN_ENDPOINT=http://host.docker.internal:9411/api/v2/spans
+      - OTEL_SERVICE_NAME
+      # Tracing stays disabled until this is set to a reachable OTLP collector endpoint.
+      - OTEL_EXPORTER_OTLP_ENDPOINT
+      - OTEL_EXPORTER_OTLP_PROTOCOL
+      - DEPLOYMENT_ENVIRONMENT
+      - LOG_LEVEL
+      - LOG_FORMAT
     extra_hosts:
       - host.docker.internal:host-gateway
     # logging:

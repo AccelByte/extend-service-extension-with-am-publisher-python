@@ -75,7 +75,6 @@ cp .env.template .env
 | `ENABLE_HEALTH_CHECK` | Registers gRPC health check endpoint |
 | `ENABLE_PROMETHEUS` | Starts Prometheus metrics on port 8080 |
 | `ENABLE_REFLECTION` | Enables gRPC reflection (useful for grpcurl) |
-| `ENABLE_ZIPKIN` | Enables Zipkin distributed tracing |
 | `PLUGIN_GRPC_SERVER_LOGGING_ENABLED` | Logs each gRPC call at DEBUG level |
 | `PLUGIN_GRPC_SERVER_METRICS_ENABLED` | Increments Prometheus counter per call |
 
@@ -149,7 +148,7 @@ Common issues:
 | SDK login fails at startup | Wrong `AB_CLIENT_ID`/`AB_CLIENT_SECRET` | Verify credentials in AGS Admin Portal |
 | `accelbyte_py_sdk` import error | Missing dependencies | Run `venv/bin/pip install -r requirements.txt` |
 
-To inspect SDK calls, enable OpenTelemetry tracing (`ENABLE_ZIPKIN=true`) or add temporary print statements in `my_service.py`.
+To inspect SDK calls, enable OpenTelemetry tracing by setting `OTEL_EXPORTER_OTLP_ENDPOINT` (see `docs/OBSERVABILITY.md`), set `LOG_LEVEL=debug`, or add temporary log lines in `my_service.py`.
 
 ---
 

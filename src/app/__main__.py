@@ -3,7 +3,6 @@
 # and restrictions contact your company contract manager.
 
 import asyncio
-import logging
 
 from logging import Logger
 from typing import List, Optional
@@ -11,6 +10,7 @@ from typing import List, Optional
 import grpc.aio
 
 from environs import Env
+from opentelemetry.instrumentation.grpc import aio_client_interceptors
 
 from accelbyte_py_sdk import get_version
 from accelbyte_py_sdk.core import (
@@ -29,6 +29,8 @@ from accelbyte_grpc_plugin.app import (
 )
 from accelbyte_grpc_plugin.utils import instrument_sdk_http_client
 
+import observability as obs
+
 from service_pb2_grpc import add_ServiceServicer_to_server
 from async_messaging.publisher_service_pb2_grpc import AsyncMessagingPublisherServiceStub
 from .services.my_service import AsyncService
@@ -43,7 +45,11 @@ DEFAULT_AB_NAMESPACE: str = "accelbyte"
 DEFAULT_ENABLE_HEALTH_CHECK: bool = True
 DEFAULT_ENABLE_PROMETHEUS: bool = True
 DEFAULT_ENABLE_REFLECTION: bool = True
-DEFAULT_ENABLE_ZIPKIN: bool = True
+
+DEFAULT_SERVICE_NAME: str = "extend-app-service-extension"
+DEFAULT_APP_VERSION: str = "dev"
+DEFAULT_LOG_LEVEL: str = "info"
+DEFAULT_LOG_FORMAT: str = "json"
 
 DEFAULT_PLUGIN_GRPC_SERVER_AUTH_ENABLED: bool = True
 
@@ -60,10 +66,31 @@ async def main(**kwargs) -> None:
 
     port: int = env.int("PORT", DEFAULT_APP_PORT)
 
-    logger = logging.getLogger("app")
-    logger.setLevel(logging.INFO)
-    logger.addHandler(logging.StreamHandler())
+    # JSON logs on stdout, with trace_id and span_id on every line logged inside a span.
+    obs.init_logging(
+        env.str("LOG_FORMAT", DEFAULT_LOG_FORMAT),
+        env.str("LOG_LEVEL", DEFAULT_LOG_LEVEL),
+    )
+    logger = obs.get_logger("app")
 
+    # service.name is OTEL_SERVICE_NAME verbatim, so every language reports the same name for the
+    # same app. The Extend platform sets it to the app name.
+    service_name = env.str("OTEL_SERVICE_NAME", "").strip() or DEFAULT_SERVICE_NAME
+
+    # Observability never blocks boot: tracing stays disabled until an OTLP endpoint is set.
+    shutdown_tracing = obs.init_tracing(
+        service_name,
+        env.str("APP_VERSION", DEFAULT_APP_VERSION),
+        obs.attributes.APP_TYPE_SERVICE_EXTENSION,
+    )
+    try:
+        await serve(env=env, port=port, service_name=service_name, logger=logger)
+    finally:
+        # Exports the spans still buffered.
+        shutdown_tracing()
+
+
+async def serve(env: Env, port: int, service_name: str, logger: Logger) -> None:
     config = DictConfigRepository(dict(env.dump()))
     token = InMemoryTokenRepository()
     http = HttpxHttpClient()
@@ -94,7 +121,11 @@ async def main(**kwargs) -> None:
         publisher_port = env.int("GRPC_PORT", DEFAULT_ASYNC_MESSAGING_PUBLISHER_GRPC_PORT)
         publish_enabled = env.bool("ENABLED", DEFAULT_ASYNC_MESSAGING_PUBLISHER_ENABLED)
 
-    publisher_channel = grpc.aio.insecure_channel(f"{publisher_host}:{publisher_port}")
+    # Traces each publish call and carries the trace context to the publisher service.
+    publisher_channel = grpc.aio.insecure_channel(
+        f"{publisher_host}:{publisher_port}",
+        interceptors=aio_client_interceptors(),
+    )
     publisher_client = AsyncMessagingPublisherServiceStub(publisher_channel)
 
     options = create_options(sdk=sdk, env=env, logger=logger, namespace=namespace)
@@ -111,9 +142,9 @@ async def main(**kwargs) -> None:
         )
     )
 
-    app = App(port=port, env=env, logger=logger, options=options)
+    app = App(name=service_name, port=port, env=env, logger=logger, options=options)
 
-    logger.info(f"using {get_version(latest=True, full=True)}")
+    logger.info("using %s", get_version(latest=True, full=True))
 
     await app.run()
 
@@ -138,10 +169,6 @@ def create_options(sdk: AccelByteSDK, env: Env, logger: Logger, namespace: str =
             )
 
             options.append(AppOptionGRPCReflection())
-        if env.bool("ZIPKIN", DEFAULT_ENABLE_ZIPKIN):
-            from accelbyte_grpc_plugin.options.zipkin import AppOptionZipkin
-
-            options.append(AppOptionZipkin())
 
     with env.prefixed("PLUGIN_GRPC_SERVER_"):
         with env.prefixed("AUTH_"):
